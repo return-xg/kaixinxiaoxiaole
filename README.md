@@ -80,13 +80,3 @@
 
 - **Model 只 emit 事件**，View/Controller 监听后驱动动画（Model 不接触 UI 节点）
 - 关卡流程：`LoginController` → `LevelSelectController`（+ `LevelSession`）→ `GameController`
-
----
-
-## 更新记录
-
-2018/01/20 升级工程到 `cocos creator` `v1.8.1`  
-2018/07/01 增加一些音效  
-2019/01/30 升级工程到 `cocos creator` `v2.0.7`  
-2025/12/27 升级工程到 `cocos creator` `v3.8.6`，改用 `TypeScript`  
-2026/11/25 玩法重构为卡牌堆叠收集（《抓鸭啦》式）：一维卡牌列表、三行簇堆叠布局、卡槽连续三连消除、道具系统、主题换皮；彻底移除三消与拖拽合成旧代码
