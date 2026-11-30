@@ -1,7 +1,7 @@
 import { _decorator, Component, Node, Vec3, v3, tween, UITransform, Graphics, Color, Label, UIOpacity, Sprite, view, Mask } from 'cc';
 const { ccclass, property } = _decorator;
 
-import { CARD_WIDTH, CARD_HEIGHT, SLOT_COUNT, SLOT_GAP, SLOT_WIDTH, SLOT_HEIGHT } from '../Model/ConstValue';
+import { CARD_WIDTH, CARD_HEIGHT, SLOT_COUNT, SLOT_GAP, SLOT_WIDTH, SLOT_HEIGHT, computeBoardLayout } from '../Model/ConstValue';
 import { AudioUtils } from "../Utils/AudioUtils";
 import { ThemeManager } from '../Utils/ThemeManager';
 import CardModel from '../Model/CardModel';
@@ -26,6 +26,14 @@ export class GridView extends Component {
     private decorLayer: Node | null = null;
     private paused: boolean = false;
     private slotBaseY: number = -430;
+    /** 卡槽间距（按屏幕宽度自适应，窄屏时收窄避免两侧超出屏幕） */
+    private slotGap: number = SLOT_GAP;
+    /** 卡槽内卡牌的缩放比例（相对场上卡牌） */
+    private slotCardScale: number = 0.5;
+    /** 卡牌整体缩放（屏幕较矮时缩小，保证三行不挤压） */
+    private cardScale: number = 1;
+    /** 本关场上卡牌总数（用于与棋盘共用同一套布局计算） */
+    private totalCards: number = 21;
 
     public setPaused(paused: boolean): void {
         this.paused = paused;
@@ -55,11 +63,13 @@ export class GridView extends Component {
      * 初始化卡牌关卡：清空棋盘节点下所有旧内容（含场景模板遗留的背景节点，
      * 避免旧图盖住新层级）-> 重建 池塘装饰/卡槽/卡牌 三层
      */
-    initBoard(cards: CardModel[]): void {
+    initBoard(cards: CardModel[], cardScale: number = 1): void {
         this.decorLayer = null;
         this.slotLayer = null;
         this.cardLayer = null;
         this.cardNodes.clear();
+        this.cardScale = Math.max(0.4, Math.min(1, cardScale));
+        this.totalCards = cards.length;
         this.node.removeAllChildren();
         this.initDecorLayer();
         this.initSlotLayer();
@@ -129,7 +139,7 @@ export class GridView extends Component {
         });
     }
 
-    /** 底部 7 格卡槽（参考图：无底板，仅 7 个浅色扁圆角空槽） */
+    /** 底部 7 格收集槽：奶油色圆角槽 + 顶部金色卡扣 + 序号，未满时有呼吸感的内描边 */
     private initSlotLayer(): void {
         if (!this.slotLayer) {
             this.slotLayer = new Node('SlotLayer');
@@ -139,22 +149,54 @@ export class GridView extends Component {
         this.slotLayer.removeAllChildren();
 
         const visible = view.getVisibleSize();
-        this.slotBaseY = -visible.height / 2 + 205;
+        // 卡槽位置/间距与棋盘布局共用同一套计算，避免竖屏和宽屏下错位
+        const layout = computeBoardLayout(visible.width, visible.height, this.totalCards);
+        this.slotBaseY = layout.slotBaseY;
+        this.slotGap = layout.slotGap;
 
-        // 7 个空槽
+        // 7 格统一宽度：按间距留出 8px 间隙；窄屏下允许缩到 38px，避免相邻卡槽重叠
+        const slotW = Math.max(38, Math.min(SLOT_WIDTH, this.slotGap - 8));
+        const slotH = Math.max(60, Math.min(SLOT_HEIGHT, slotW * 1.23));
+        const radius = Math.min(14, slotW * 0.2);
+        // 槽内卡牌需完整落在槽中：按槽高留出上下边距反推缩放
+        const cardH = CARD_HEIGHT * this.cardScale;
+        this.slotCardScale = Math.max(0.3, Math.min(0.66, (slotH - 14) / cardH));
+
         for (let i = 0; i < SLOT_COUNT; i++) {
             const slotNode = new Node(`Slot_${i}`);
             this.slotLayer.addChild(slotNode);
             slotNode.setPosition(this.getSlotPos(i));
-            slotNode.addComponent(UITransform).setContentSize(SLOT_WIDTH, SLOT_HEIGHT);
+            slotNode.addComponent(UITransform).setContentSize(slotW, slotH);
             const g = slotNode.addComponent(Graphics);
-            g.fillColor = new Color(255, 255, 255, 95);
-            g.roundRect(-SLOT_WIDTH / 2, -SLOT_HEIGHT / 2, SLOT_WIDTH, SLOT_HEIGHT, 12);
+
+            // 柔和投影
+            g.fillColor = new Color(120, 180, 165, 55);
+            g.roundRect(-slotW / 2, -slotH / 2 - 3, slotW, slotH, radius);
             g.fill();
-            g.strokeColor = new Color(255, 255, 255, 150);
+            // 奶油底
+            g.fillColor = new Color(255, 252, 240, 190);
+            g.roundRect(-slotW / 2, -slotH / 2, slotW, slotH, radius);
+            g.fill();
+            // 金色描边
+            g.strokeColor = new Color(226, 200, 146, 170);
             g.lineWidth = 2;
-            g.roundRect(-SLOT_WIDTH / 2, -SLOT_HEIGHT / 2, SLOT_WIDTH, SLOT_HEIGHT, 12);
+            g.roundRect(-slotW / 2, -slotH / 2, slotW, slotH, radius);
             g.stroke();
+            // 顶部金色卡扣（与卡牌风格呼应）
+            g.fillColor = new Color(247, 205, 110, 160);
+            g.roundRect(-slotW * 0.22, slotH / 2 - 7, slotW * 0.44, 9, 4);
+            g.fill();
+
+            // 槽内序号，提示这是第几个收集位
+            const idxNode = new Node('Index');
+            slotNode.addChild(idxNode);
+            idxNode.setPosition(0, -slotH / 2 + 14, 0);
+            const idxLabel = idxNode.addComponent(Label);
+            idxLabel.string = `${i + 1}`;
+            idxLabel.fontSize = 15;
+            idxLabel.lineHeight = 15;
+            idxLabel.color = new Color(196, 176, 136, 200);
+            ThemeManager.getInstance().applyFont(idxLabel);
         }
     }
 
@@ -182,6 +224,7 @@ export class GridView extends Component {
         node.parent = this.cardLayer!;
         node.setPosition(card.posX, card.posY, 0);
         node.addComponent(UITransform).setContentSize(CARD_WIDTH, CARD_HEIGHT);
+        node.setScale(this.cardScale, this.cardScale, 1);
         const script = node.addComponent(CardView);
         script.initWithCard(card);
         this.cardNodes.set(card.id, node);
@@ -202,7 +245,7 @@ export class GridView extends Component {
 
     /** 卡槽索引 -> 卡槽位置（棋盘本地坐标） */
     private getSlotPos(index: number): Vec3 {
-        return v3((index - (SLOT_COUNT - 1) / 2) * SLOT_GAP, this.slotBaseY, 0);
+        return v3((index - (SLOT_COUNT - 1) / 2) * this.slotGap, this.slotBaseY, 0);
     }
 
     // ==================== Model 事件驱动的动画 ====================
@@ -214,12 +257,13 @@ export class GridView extends Component {
         if (this.audioUtils) this.audioUtils.playClick();
 
         const target = this.getSlotPos(data.slotIndex);
+        const slotScale = this.cardScale * this.slotCardScale;
         // 飞行中置顶显示
         node.setSiblingIndex(node.parent!.children.length - 1);
         tween(node)
             .parallel(
                 tween(node).to(0.22, { position: target }, { easing: 'sineInOut' }),
-                tween(node).to(0.22, { scale: v3(0.66, 0.66, 1) })
+                tween(node).to(0.22, { scale: v3(slotScale, slotScale, 1) })
             )
             .call(() => {
                 node.setPosition(target);
@@ -235,7 +279,7 @@ export class GridView extends Component {
         tween(node)
             .parallel(
                 tween(node).to(0.25, { position: target }, { easing: 'sineInOut' }),
-                tween(node).to(0.25, { scale: v3(1, 1, 1) })
+                tween(node).to(0.25, { scale: v3(this.cardScale, this.cardScale, 1) })
             )
             .call(() => {
                 node.setPosition(target);
@@ -263,11 +307,12 @@ export class GridView extends Component {
     handleHint(cardId: number): void {
         const node = this.cardNodes.get(cardId);
         if (!node || !node.isValid) return;
+        const s = this.cardScale;
         tween(node)
-            .to(0.15, { scale: v3(1.15, 1.15, 1) })
-            .to(0.15, { scale: v3(1, 1, 1) })
-            .to(0.15, { scale: v3(1.15, 1.15, 1) })
-            .to(0.15, { scale: v3(1, 1, 1) })
+            .to(0.15, { scale: v3(s * 1.15, s * 1.15, 1) })
+            .to(0.15, { scale: v3(s, s, 1) })
+            .to(0.15, { scale: v3(s * 1.15, s * 1.15, 1) })
+            .to(0.15, { scale: v3(s, s, 1) })
             .start();
     }
 
@@ -282,9 +327,10 @@ export class GridView extends Component {
                 if (!node || !node.isValid) continue;
                 this.cardNodes.delete(card.id);
                 const opacity = node.getComponent(UIOpacity) || node.addComponent(UIOpacity);
+                const s = this.cardScale * 0.2;
                 tween(node)
                     .parallel(
-                        tween(node).to(0.18, { scale: v3(0.2, 0.2, 1) }),
+                        tween(node).to(0.18, { scale: v3(s, s, 1) }),
                         tween(opacity).to(0.18, { opacity: 0 })
                     )
                     .call(() => node.destroy())

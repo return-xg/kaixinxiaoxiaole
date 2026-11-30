@@ -1,6 +1,6 @@
 import { EventTarget, Rect } from 'cc';
 import CardModel from "./CardModel";
-import { CARD_WIDTH, CARD_HEIGHT } from "./ConstValue";
+import { CARD_WIDTH, CARD_HEIGHT, CLUSTER_GAP_RATIO, CLUSTER_STEP_MAX_RATIO, CLUSTER_STEP_MIN_RATIO, ROW_CLUSTER_COUNT, computeBoardLayout, distributeClusterSizes } from "./ConstValue";
 
 /** 卡牌玩法事件：Model 只 emit，View/Controller 监听后驱动动画与 UI */
 export const CardGameEvents = {
@@ -32,6 +32,13 @@ export const CardGameEvents = {
  * 3. 卡槽满 7 张且未消除 => 失败；场上清空 => 通关
  */
 export class CardGameModel extends EventTarget {
+    /**
+     * 遮挡阈值：被上层卡覆盖超过该比例才算不可点。
+     * 参考图里下层卡只露出一部分，因此阈值要明显低于「露出一半」，
+     * 保证扇形错开后只有最上面一张可点。
+     */
+    private static readonly BLOCK_COVER_RATIO = 0.18;
+
     cardList: CardModel[] = [];
     slotList: CardModel[] = [];
     /** 卡槽最大容量 */
@@ -42,11 +49,15 @@ export class CardGameModel extends EventTarget {
     private nextId: number = 1;
     private cardWidth: number = CARD_WIDTH;
     private cardHeight: number = CARD_HEIGHT;
+    /** 本关卡牌缩放比例（由布局计算得出，View 直接复用，避免两处算法不一致） */
+    cardScale: number = 1;
 
     /**
      * 生成关卡：N 组三元组（每组同 type），分层错位堆叠摆放，最后计算初始遮挡状态
+     * @param layoutWidth  棋盘可用宽度（屏幕可见宽度），用于保证卡牌不超出屏幕左右边缘
+     * @param layoutHeight 棋盘可用高度，用于按比例计算三行位置
      */
-    init(levelId: number): void {
+    init(levelId: number, layoutWidth: number = 640, layoutHeight: number = 1136): void {
         this.cardList = [];
         this.slotList = [];
         this.score = 0;
@@ -55,6 +66,24 @@ export class CardGameModel extends EventTarget {
         // 每关的三元组数量（第 1 关 7 组 = 21 张，与参考截图一致），类型数量随关卡递增
         const tripleCount = 6 + levelId;
         const typeCount = Math.min(3 + Math.floor((levelId - 1) / 2), 5);
+        const total = tripleCount * 3;
+
+        // 固定每行 3 簇（共 9 簇），卡牌在簇间平均分配，避免某行空出一大块
+        const rowClusterCounts = [ROW_CLUSTER_COUNT, ROW_CLUSTER_COUNT, ROW_CLUSTER_COUNT];
+        const clusterSizes = distributeClusterSizes(total);
+
+        // 簇内扇形步长：每簇随机取值，让每叠露出的宽度有大有小（参考图效果）
+        const stackStepRatios = clusterSizes.map(() =>
+            CLUSTER_STEP_MIN_RATIO + Math.random() * (CLUSTER_STEP_MAX_RATIO - CLUSTER_STEP_MIN_RATIO));
+
+        // 布局按每簇实际步长计算，避免随机大跨度把整行挤出屏幕
+        const layout = computeBoardLayout(layoutWidth, layoutHeight, total, undefined, undefined, stackStepRatios);
+        const scale = layout.cardScale;
+        const cardW = CARD_WIDTH * scale;
+        const cardH = CARD_HEIGHT * scale;
+        this.cardWidth = cardW;
+        this.cardHeight = cardH;
+        this.cardScale = scale;
 
         // 为每组随机分配类型（保证场上所有 type 数量都是 3 的倍数，必可消除）
         const types: number[] = [];
@@ -62,41 +91,50 @@ export class CardGameModel extends EventTarget {
             types.push(1 + Math.floor(Math.random() * typeCount));
         }
 
-        // 三行簇堆叠布局（贴参考玩法）：行位置对齐参考图比例（首行在顶部文字下方，
-        // 末行不压道具栏），每行 2~4 个簇，簇内 1~3 张小幅错位堆叠
-        const total = tripleCount * 3;
-        const rowY = [210, 10, -200];
-        const rowClusterCounts = [4, 2, 3];
-        // 簇大小：先全部按 2 张，再随机给 3 个簇 +1（共 9 簇 21 张）
-        const clusterSizes: number[] = [];
-        for (let i = 0; i < rowClusterCounts.reduce((a, b) => a + b, 0); i++) {
-            clusterSizes.push(2);
-        }
-        for (let i = 0; i < total - clusterSizes.length * 2; i++) {
-            clusterSizes[Math.floor(Math.random() * clusterSizes.length)]++;
-        }
+        // 三行簇堆叠布局（贴参考玩法）：行位置由「顶部信息栏下沿」到「卡槽上沿」之间的
+        // 可用区域均分，簇内 2~3 张扇形错开堆叠
+        const usableWidth = Math.max(320, layoutWidth);
+        const rowY = layout.rowY;
+        const maxCenterX = layout.maxCenterX;
 
-        const centers: Array<{ x: number; y: number }> = [];
+        const stackSteps = stackStepRatios.map(ratio => cardW * ratio);
+        // 每叠随机决定向左还是向右展开，避免所有叠看起来一模一样
+        const stackDirs = clusterSizes.map(() => (Math.random() < 0.5 ? -1 : 1));
+        const clusterGap = cardW * CLUSTER_GAP_RATIO;
+        // 每簇的横向占用宽度 = 一张卡宽 + 扇形展开的额外宽度
+        const clusterSpans = clusterSizes.map((size, i) => cardW + (size - 1) * stackSteps[i]);
+
         let placed = 0;
         let clusterIdx = 0;
         for (let r = 0; r < rowClusterCounts.length; r++) {
             const n = rowClusterCounts[r];
-            const spread = 470;                     // 行内簇中心分布宽度
-            const rowShift = (Math.random() - 0.5) * 90;
+            const rowSpans = clusterSpans.slice(clusterIdx, clusterIdx + n);
+            const rowSpan = rowSpans.reduce((a, b) => a + b, 0) + (n - 1) * clusterGap;
+            // 整行居中，并在剩余边距内轻微随机偏移（不会把卡推出屏幕）
+            const margin = Math.max(0, (usableWidth - rowSpan) / 2 - 4);
+            const rowShift = (Math.random() - 0.5) * Math.min(24, margin);
+            // 从左到右依次排布，簇与簇之间留出间隙，避免相邻簇互相压住
+            let cursor = -rowSpan / 2;
             for (let j = 0; j < n; j++) {
-                const baseX = n === 1 ? 0 : -spread / 2 + (spread / (n - 1)) * j;
-                const cx = Math.round(baseX + rowShift + (Math.random() - 0.5) * 36);
-                const cy = Math.round(rowY[r] + (Math.random() - 0.5) * 26);
-                centers.push({ x: cx, y: cy });
                 const size = clusterSizes[clusterIdx] || 2;
-                // 簇内堆叠：小幅错位、zIndex 递增（上层压住下层）
+                const span = clusterSpans[clusterIdx];
+                const stackStep = stackSteps[clusterIdx];
+                const stackDir = stackDirs[clusterIdx];
+                const cx = Math.round(cursor + span / 2 + rowShift);
+                const cy = Math.round(rowY[r] + (Math.random() - 0.5) * cardH * 0.17);
+                // 簇内堆叠：后层卡只露出一条边（宽度随簇变化），zIndex 递增，上层压住下层
                 for (let k = 0; k < size; k++) {
                     const type = types[Math.floor(placed / 3)];
-                    const x = Math.round(cx + (Math.random() - 0.5) * 45);
-                    const y = Math.round(cy + (Math.random() - 0.5) * 26);
+                    // 以簇中心对称扇形展开（方向随机），每层露出 stackStep 宽的一条边
+                    const stackOffset = (k - (size - 1) / 2) * stackStep * stackDir;
+                    const stackTilt = (k - (size - 1) / 2) * cardH * 0.018;
+                    const jitterX = stackOffset + (Math.random() - 0.5) * cardW * 0.04;
+                    const x = Math.round(Math.max(-maxCenterX, Math.min(maxCenterX, cx + jitterX)));
+                    const y = Math.round(cy + stackTilt + (Math.random() - 0.5) * cardH * 0.03);
                     this.cardList.push(new CardModel(this.nextId++, type, x, y, clusterIdx * 10 + k));
                     placed++;
                 }
+                cursor += span + clusterGap;
                 clusterIdx++;
             }
         }
@@ -117,7 +155,7 @@ export class CardGameModel extends EventTarget {
     }
 
     /**
-     * 核心遮挡判定：遍历所有卡牌，若被任意 zIndex 更高的卡牌覆盖超过 30% 面积，
+     * 核心遮挡判定：遍历所有卡牌，若被任意 zIndex 更高的卡牌覆盖超过阈值面积，
      * 则 isBlocked = true（不可点击、置灰显示）
      */
     updateBlockedState(): void {
@@ -139,7 +177,7 @@ export class CardGameModel extends EventTarget {
                     continue;
                 }
                 const coverRatio = (ix * iy) / (this.cardWidth * this.cardHeight);
-                if (coverRatio > 0.3) {
+                if (coverRatio > CardGameModel.BLOCK_COVER_RATIO) {
                     card.isBlocked = true;
                     break;
                 }

@@ -82,12 +82,10 @@ export class GameController extends Component {
         this.restoreVolume();
         this.hideLegacyTopUI();
         this.ensurePauseButton();
-        // 参考图 UI：顶部纯文字关卡信息 + 道具栏 + 底部回关卡胶囊 + 左上每日签礼/右上头像
+        // 参考图 UI：顶部纯文字关卡信息 + 道具栏 + 左上每日签礼/右上头像
         this.ensureTopInfo();
         this.ensurePropBar();
-        this.ensureBottomBar();
         this.ensureDailyGift();
-        this.ensureAvatarButton();
     }
 
     private loadLevelSceneWithBootstrap(): void {
@@ -290,23 +288,23 @@ export class GameController extends Component {
         overlay.addChild(panel);
         panel.setPosition(new Vec3(0, 0, 0));
         const pui = panel.addComponent(UITransform);
-        pui.setContentSize(440, 420);
+        pui.setContentSize(440, 500);
         const pbg = panel.addComponent(Graphics);
         // 底部投影层，模拟柔和阴影
         pbg.fillColor = new Color(130, 195, 175, 160);
-        pbg.roundRect(-220, -216, 440, 432, 18);
+        pbg.roundRect(-220, -256, 440, 512, 18);
         pbg.fill();
         pbg.fillColor = new Color(255, 252, 242, 248);
-        pbg.roundRect(-220, -210, 440, 420, 18);
+        pbg.roundRect(-220, -250, 440, 500, 18);
         pbg.fill();
         pbg.strokeColor = new Color(120, 200, 180, 170);
         pbg.lineWidth = 2;
-        pbg.roundRect(-220, -210, 440, 420, 18);
+        pbg.roundRect(-220, -250, 440, 500, 18);
         pbg.stroke();
 
         const titleNode = new Node('Title');
         panel.addChild(titleNode);
-        titleNode.setPosition(new Vec3(0, 150, 0));
+        titleNode.setPosition(new Vec3(0, 200, 0));
         const title = titleNode.addComponent(Label);
         title.string = '已暂停';
         title.fontSize = 34;
@@ -316,15 +314,15 @@ export class GameController extends Component {
         // Volume row
         const volRow = new Node('VolumeRow');
         panel.addChild(volRow);
-        volRow.setPosition(new Vec3(0, 80, 0));
+        volRow.setPosition(new Vec3(0, 125, 0));
         volRow.addComponent(UITransform).setContentSize(420, 60);
 
         const volIcon = new Node('VolumeIcon');
         volRow.addChild(volIcon);
         volIcon.setPosition(new Vec3(-170, 0, 0));
         const vg = volIcon.addComponent(Graphics);
-        vg.fillColor = new Color(255, 255, 255, 220);
-        vg.strokeColor = new Color(255, 255, 255, 220);
+        vg.fillColor = new Color(96, 150, 132, 255);
+        vg.strokeColor = new Color(96, 150, 132, 255);
         vg.lineWidth = 3;
         // speaker
         vg.moveTo(-10, -8);
@@ -389,6 +387,8 @@ export class GameController extends Component {
         pig.lineWidth = 5;
         pig.moveTo(-12, 0);
         pig.lineTo(12, 0);
+        pig.stroke();
+        pig.moveTo(0, -12);
         pig.lineTo(0, 12);
         pig.stroke();
 
@@ -409,7 +409,7 @@ export class GameController extends Component {
         });
 
         // Buttons
-        const btnHome = this.createPanelButton(panel, 'BtnHome', -20, '返回主页', (g) => {
+        const btnHome = this.createPanelButton(panel, 'BtnHome', 0, '返回主页', (g) => {
             // house
             g.moveTo(-12, -2);
             g.lineTo(0, 12);
@@ -419,7 +419,29 @@ export class GameController extends Component {
             g.stroke();
         });
 
-        const btnContinue = this.createPanelButton(panel, 'BtnContinue', -100, '继续游戏', (g) => {
+        const btnRestart = this.createPanelButton(panel, 'BtnRestart', -78, '重新开始', (g) => {
+            // 缺口圆环 + 箭头，表示重开
+            const r = 12;
+            const from = -0.45;
+            const to = 5.05;
+            const steps = 24;
+            for (let i = 0; i <= steps; i++) {
+                const a = from + (to - from) * (i / steps);
+                const x = Math.cos(a) * r;
+                const y = Math.sin(a) * r;
+                if (i === 0) g.moveTo(x, y);
+                else g.lineTo(x, y);
+            }
+            g.stroke();
+            // 箭头（缺口右端，指向逆时针方向）
+            g.moveTo(11, 9);
+            g.lineTo(17, 0);
+            g.lineTo(5, 3);
+            g.close();
+            g.fill();
+        });
+
+        const btnContinue = this.createPanelButton(panel, 'BtnContinue', -156, '继续游戏', (g) => {
             // play triangle
             g.moveTo(-6, -14);
             g.lineTo(16, 0);
@@ -434,6 +456,10 @@ export class GameController extends Component {
         });
         btnContinue.on(Node.EventType.TOUCH_END, () => {
             this.showPausePanel(false);
+        });
+        btnRestart.on(Node.EventType.TOUCH_END, () => {
+            this.showPausePanel(false);
+            this.initLevel(this.levelId);
         });
 
         overlay.active = false;
@@ -462,13 +488,18 @@ export class GameController extends Component {
         this.refreshPropBar();
 
         this.gameModel = new CardGameModel();
-        this.gameModel.init(levelId);
+        // 用实际可见区域作为布局尺寸：手机竖屏（如 390x844）比设计分辨率窄，
+        // 若按 640 宽度布局，两侧卡牌会被裁出屏幕；屏幕较矮时按可用高度等比缩小卡牌
+        const visible = view.getVisibleSize();
+        this.gameModel.init(levelId, visible.width, visible.height);
+        // 卡牌缩放由 Model 内部按同一套布局算出，View 直接复用，避免两处不一致
+        const cardScale = this.gameModel.cardScale;
 
         if (this.grid) {
             const gridScript = this.grid.getComponent(GridView);
             if (gridScript) {
                 gridScript.setController(this);
-                gridScript.initBoard(this.gameModel.getCardList());
+                gridScript.initBoard(this.gameModel.getCardList(), cardScale);
                 gridScript.setPaused(this.isPaused);
                 this.registerCardEvents(gridScript);
             } else {
@@ -625,7 +656,7 @@ export class GameController extends Component {
         this.topInfoNode = info;
     }
 
-    /** 底部道具栏：提示/洗牌/撤销/延时，每项默认 1 次（次数用完置灰） */
+    /** 底部道具栏：提示/洗牌/撤销/延时，圆形图标 + 名称 + 角标次数（用完置灰） */
     private ensurePropBar(): void {
         if (this.propBarNode && this.propBarNode.isValid) return;
         const scene = director.getScene();
@@ -636,46 +667,83 @@ export class GameController extends Component {
 
         const bar = new Node('PropBar');
         canvasNode.addChild(bar);
-        bar.addComponent(UITransform).setContentSize(640, 64);
+        const visible = view.getVisibleSize();
+        const barH = 96;
+        bar.addComponent(UITransform).setContentSize(visible.width, barH);
         const widget = bar.addComponent(Widget);
         widget.isAlignBottom = true;
         widget.isAlignHorizontalCenter = true;
-        widget.bottom = 100;
+        widget.bottom = 56;
         widget.horizontalCenter = 0;
         widget.target = canvasNode;
 
         const defs = GameController.PROP_DEFS;
+        // 4 个道具按屏幕宽度均分，窄屏时自动收窄圆形按钮直径与间距
+        const margin = 16;
+        const gap = 12;
+        const cellW = (visible.width - margin * 2 - gap * (defs.length - 1)) / defs.length;
+        const radius = Math.max(24, Math.min(32, cellW * 0.42));
         for (let i = 0; i < defs.length; i++) {
             const def = defs[i];
             const btn = new Node(`Prop_${def.key}`);
             bar.addChild(btn);
-            btn.setPosition((i - (defs.length - 1) / 2) * 162, 0, 0);
-            btn.addComponent(UITransform).setContentSize(148, 62);
+            btn.setPosition((i - (defs.length - 1) / 2) * (cellW + gap), 6, 0);
+            btn.addComponent(UITransform).setContentSize(radius * 2 + 8, radius * 2 + 8);
             const g = btn.addComponent(Graphics);
-            g.fillColor = new Color(255, 252, 244, 235);
-            g.roundRect(-74, -31, 148, 62, 12);
+
+            // 柔和投影
+            g.fillColor = new Color(140, 196, 176, 90);
+            g.circle(0, -3, radius);
             g.fill();
-            g.strokeColor = new Color(170, 200, 185, 190);
-            g.lineWidth = 2;
-            g.roundRect(-74, -31, 148, 62, 12);
+            // 奶油底 + 金色描边
+            g.fillColor = new Color(255, 251, 238, 250);
+            g.circle(0, 0, radius);
+            g.fill();
+            g.strokeColor = new Color(226, 198, 140, 235);
+            g.lineWidth = 3;
+            g.circle(0, 0, radius);
             g.stroke();
 
+            // 图标
+            const iconNode = new Node('Icon');
+            btn.addChild(iconNode);
+            const ig = iconNode.addComponent(Graphics);
+            const s = radius / 32;
+            this.drawPropIcon(ig, def.key, s);
+
+            // 名称
             const nameNode = new Node('Name');
             btn.addChild(nameNode);
-            nameNode.setPosition(0, 11, 0);
+            nameNode.setPosition(0, -radius - 14, 0);
             const nameLabel = nameNode.addComponent(Label);
             nameLabel.string = def.name;
-            nameLabel.fontSize = 24;
-            nameLabel.color = new Color(96, 130, 118, 255);
+            nameLabel.fontSize = 20;
+            nameLabel.lineHeight = 22;
+            nameLabel.color = new Color(86, 122, 108, 255);
             ThemeManager.getInstance().applyFont(nameLabel);
 
-            const countNode = new Node('Count');
+            // 右上角次数角标
+            const countNode = new Node('CountBadge');
             btn.addChild(countNode);
-            countNode.setPosition(0, -17, 0);
-            const countLabel = countNode.addComponent(Label);
+            countNode.setPosition(radius * 0.72, radius * 0.72, 0);
+            const badgeBg = new Node('BadgeBg');
+            countNode.addChild(badgeBg);
+            const badgeG = badgeBg.addComponent(Graphics);
+            badgeG.fillColor = new Color(246, 205, 110, 255);
+            badgeG.circle(0, 0, 15);
+            badgeG.fill();
+            badgeG.strokeColor = new Color(255, 255, 255, 240);
+            badgeG.lineWidth = 2;
+            badgeG.circle(0, 0, 15);
+            badgeG.stroke();
+            // 文字必须放在背景之后的子节点，否则会被同节点的 Graphics 背景覆盖
+            const countTextNode = new Node('BadgeText');
+            countNode.addChild(countTextNode);
+            const countLabel = countTextNode.addComponent(Label);
             countLabel.string = '1';
-            countLabel.fontSize = 20;
-            countLabel.color = new Color(130, 150, 140, 255);
+            countLabel.fontSize = 18;
+            countLabel.lineHeight = 18;
+            countLabel.color = new Color(120, 84, 30, 255);
             ThemeManager.getInstance().applyFont(countLabel);
             this.propCountLabels.set(def.key, countLabel);
 
@@ -684,6 +752,66 @@ export class GameController extends Component {
         }
         this.propBarNode = bar;
         this.refreshPropBar();
+    }
+
+    /** 用 Graphics 绘制道具图标（提示/洗牌/撤销/延时），s 为相对 32px 的缩放 */
+    private drawPropIcon(g: Graphics, key: string, s: number): void {
+        const ink = new Color(96, 150, 132, 255);
+        g.strokeColor = ink;
+        g.fillColor = ink;
+        g.lineWidth = 4 * s;
+        g.lineCap = Graphics.LineCap.ROUND;
+
+        if (key === 'hint') {
+            // 灯泡：圆 + 灯座
+            g.circle(0, 4 * s, 11 * s);
+            g.stroke();
+            g.moveTo(-6 * s, -8 * s);
+            g.lineTo(6 * s, -8 * s);
+            g.stroke();
+            g.moveTo(-4 * s, -13 * s);
+            g.lineTo(4 * s, -13 * s);
+            g.stroke();
+            return;
+        }
+        if (key === 'shuffle') {
+            // 双向箭头
+            g.moveTo(-13 * s, 7 * s);
+            g.lineTo(12 * s, 7 * s);
+            g.stroke();
+            g.moveTo(7 * s, 12 * s);
+            g.lineTo(12 * s, 7 * s);
+            g.lineTo(7 * s, 2 * s);
+            g.stroke();
+            g.moveTo(13 * s, -7 * s);
+            g.lineTo(-12 * s, -7 * s);
+            g.stroke();
+            g.moveTo(-7 * s, -2 * s);
+            g.lineTo(-12 * s, -7 * s);
+            g.lineTo(-7 * s, -12 * s);
+            g.stroke();
+            return;
+        }
+        if (key === 'undo') {
+            // 逆时针回转箭头
+            g.arc(0, 0, 11 * s, Math.PI * 0.15, Math.PI * 1.55, false);
+            g.stroke();
+            g.moveTo(-11 * s, 9 * s);
+            g.lineTo(-13 * s, 1 * s);
+            g.lineTo(-5 * s, 3 * s);
+            g.close();
+            g.fill();
+            return;
+        }
+        // time：时钟
+        g.circle(0, 0, 12 * s);
+        g.stroke();
+        g.moveTo(0, 0);
+        g.lineTo(0, 7 * s);
+        g.stroke();
+        g.moveTo(0, 0);
+        g.lineTo(6 * s, -2 * s);
+        g.stroke();
     }
 
     /** 道具次数与置灰状态刷新 */
@@ -722,61 +850,6 @@ export class GameController extends Component {
         }
     }
 
-    /** 底部「回到第 X 关」白色胶囊按钮 */
-    private ensureBottomBar(): void {
-        const scene = director.getScene();
-        if (!scene) return;
-        const canvas = scene.getComponentInChildren(Canvas);
-        if (!canvas) return;
-        const canvasNode = canvas.node;
-
-        const btn = new Node('BackLevelBtn');
-        canvasNode.addChild(btn);
-        btn.addComponent(UITransform).setContentSize(600, 58);
-        const widget = btn.addComponent(Widget);
-        widget.isAlignBottom = true;
-        widget.isAlignHorizontalCenter = true;
-        widget.bottom = 16;
-        widget.horizontalCenter = 0;
-        widget.target = canvasNode;
-
-        const g = btn.addComponent(Graphics);
-        g.fillColor = new Color(255, 255, 255, 245);
-        g.roundRect(-300, -29, 600, 58, 29);
-        g.fill();
-        g.strokeColor = new Color(220, 228, 224, 255);
-        g.lineWidth = 2;
-        g.roundRect(-300, -29, 600, 58, 29);
-        g.stroke();
-
-        // 序号圆圈图标 ①
-        const iconNode = new Node('Icon');
-        btn.addChild(iconNode);
-        iconNode.setPosition(-180, 0, 0);
-        const ig = iconNode.addComponent(Graphics);
-        ig.strokeColor = new Color(150, 160, 155, 255);
-        ig.lineWidth = 2;
-        ig.circle(0, 0, 13);
-        ig.stroke();
-        const iconLabel = iconNode.addComponent(Label);
-        iconLabel.string = '1';
-        iconLabel.fontSize = 18;
-        iconLabel.color = new Color(150, 160, 155, 255);
-
-        const textNode = new Node('Text');
-        btn.addChild(textNode);
-        textNode.setPosition(20, 0, 0);
-        const label = textNode.addComponent(Label);
-        label.string = `回到第 ${this.levelId} 关`;
-        label.fontSize = 26;
-        label.color = new Color(110, 120, 115, 255);
-        ThemeManager.getInstance().applyFont(label);
-
-        btn.on(Node.EventType.TOUCH_END, () => {
-            director.loadScene('Game');
-        });
-    }
-
     /** 左上「每日签礼」金色胶囊按钮（装饰） */
     private ensureDailyGift(): void {
         const scene = director.getScene();
@@ -811,43 +884,6 @@ export class GameController extends Component {
         label.fontSize = 26;
         label.color = new Color(150, 110, 50, 255);
         ThemeManager.getInstance().applyFont(label);
-    }
-
-    /** 右上头像圆形按钮（装饰） */
-    private ensureAvatarButton(): void {
-        const scene = director.getScene();
-        if (!scene) return;
-        const canvas = scene.getComponentInChildren(Canvas);
-        if (!canvas) return;
-        const canvasNode = canvas.node;
-
-        const btn = new Node('AvatarBtn');
-        canvasNode.addChild(btn);
-        btn.addComponent(UITransform).setContentSize(56, 56);
-        const widget = btn.addComponent(Widget);
-        widget.isAlignTop = true;
-        widget.isAlignRight = true;
-        widget.top = 86;
-        widget.right = 24;
-        widget.target = canvasNode;
-
-        const g = btn.addComponent(Graphics);
-        g.fillColor = new Color(255, 255, 255, 225);
-        g.circle(0, 0, 28);
-        g.fill();
-        g.strokeColor = new Color(190, 200, 195, 255);
-        g.lineWidth = 2;
-        g.circle(0, 0, 28);
-        g.stroke();
-
-        const icon = new Node('Person');
-        btn.addChild(icon);
-        const pg = icon.addComponent(Graphics);
-        pg.fillColor = new Color(150, 160, 155, 255);
-        pg.circle(0, 9, 8);
-        pg.fill();
-        pg.ellipse(0, -8, 15, 10);
-        pg.fill();
     }
 
     private updateHud(): void {
